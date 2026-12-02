@@ -1,9 +1,8 @@
-"""Long-form, three-layer Genopatch mode (up to 60 seconds).
+"""Long-form, five-layer Genopatch mode (up to 60 seconds).
 
-The existing synthesizer is retained as a 48-gene voice. This adapter makes a
-144-gene genome by combining three independently controlled voices, summarizes
-long references over short windows, and optionally learns from WAV/AIFF files
-with matching 144-gene JSON sidecars in training_audio/.
+The 240-gene genome is five independently controlled 48-gene synth voices.
+Long references are summarized over short windows. Optional supervised examples
+can be placed in training_audio/ with matching 240-gene JSON sidecars.
 """
 
 from __future__ import annotations
@@ -18,12 +17,13 @@ import advanced_genopatch  # installs the ensemble optimizer
 import genopatch as engine
 
 MAX_AUDIO_SECONDS = 60.0
-VOICE_COUNT = 3
+VOICE_COUNT = 5
 VOICE_GENES = 48
 TRAINING_DIR = Path(__file__).resolve().parent / "training_audio"
 
 
 def _safe_adsr(n: int, sr: int, attack: float, decay: float, sustain: float, release: float) -> np.ndarray:
+    """Build an ADSR whose stages always fit the requested render length."""
     n = max(int(n), 0)
     if n == 0:
         return np.zeros(0, dtype=np.float64)
@@ -44,19 +44,20 @@ def _safe_adsr(n: int, sr: int, attack: float, decay: float, sustain: float, rel
     env = np.empty(n, dtype=np.float64)
     idx = 0
     if a:
-        env[idx:idx+a] = np.linspace(0.0, 1.0, a, endpoint=False)
+        env[idx:idx + a] = np.linspace(0.0, 1.0, a, endpoint=False)
         idx += a
     if d:
-        env[idx:idx+d] = np.linspace(1.0, sustain, d, endpoint=False)
+        env[idx:idx + d] = np.linspace(1.0, sustain, d, endpoint=False)
         idx += d
     if hold:
-        env[idx:idx+hold] = sustain
+        env[idx:idx + hold] = sustain
         idx += hold
     if r:
-        env[idx:idx+r] = np.linspace(sustain, 0.0, r, endpoint=True)
+        env[idx:idx + r] = np.linspace(sustain, 0.0, r, endpoint=True)
     return env
 
 
+# The original render method resolves this helper from genopatch's globals.
 engine._adsr = _safe_adsr
 
 _base_render = engine.SynthEngine.render
@@ -68,7 +69,11 @@ _original_layout = list(engine.GENE_LAYOUT)
 
 def _expanded_layout():
     return [
-        {**gene, "name": f"layer{layer + 1}_{gene['name']}", "group": f"layer{layer + 1}_{gene['group']}"}
+        {
+            **gene,
+            "name": f"layer{layer + 1}_{gene['name']}",
+            "group": f"layer{layer + 1}_{gene['group']}",
+        }
         for layer in range(VOICE_COUNT)
         for gene in _original_layout
     ]
@@ -76,17 +81,23 @@ def _expanded_layout():
 
 engine.N_GENES = VOICE_COUNT * VOICE_GENES
 engine.GENE_LAYOUT = _expanded_layout()
-engine.NET_CACHE = Path(__file__).resolve().parent / "out" / "patchnet_144.npz"
+# New filename ensures no old 144-output model is confused with the 240-output net.
+engine.NET_CACHE = Path(__file__).resolve().parent / "out" / "patchnet_240.npz"
 
 
 def _layered_render(self, genes, sr=engine.SR_RENDER, duration=engine.DURATION_S, stereo=False, quality="full"):
     genome = np.asarray(genes, dtype=np.float64).reshape(engine.N_GENES)
     layers = []
     for layer in range(VOICE_COUNT):
-        voice_genes = np.zeros(VOICE_GENES, dtype=np.float64)
+        # IMPORTANT: the original decoder reshapes using engine.N_GENES (240).
+        # Pass a full-size genome with this voice in its first 48 slots; passing
+        # only 48 values causes the reshape error that made Evolve fail.
+        voice_genes = np.zeros(engine.N_GENES, dtype=np.float64)
         start = layer * VOICE_GENES
-        voice_genes[:] = genome[start:start + VOICE_GENES]
-        layers.append(_base_render(self, voice_genes, sr=sr, duration=duration, stereo=stereo, quality=quality))
+        voice_genes[:VOICE_GENES] = genome[start:start + VOICE_GENES]
+        layers.append(
+            _base_render(self, voice_genes, sr=sr, duration=duration, stereo=stereo, quality=quality)
+        )
     return (np.sum(layers, axis=0) / np.sqrt(VOICE_COUNT)).astype(np.float64)
 
 
@@ -165,7 +176,7 @@ def _make_training_set(synth, feats, n, seed, on_progress=None):
         try:
             genes = _read_gene_sidecar(path)
             if genes is None:
-                print(f"  skipping {path.name}: add a matching .json with its 144 labeled genes", flush=True)
+                print(f"  skipping {path.name}: add a matching .json with its 240 labeled genes", flush=True)
                 continue
             sr, audio = _read_audio_untruncated(path)
             examples_x.append(feats.extract(audio, sr=sr))
@@ -182,10 +193,10 @@ def _make_training_set(synth, feats, n, seed, on_progress=None):
 engine.make_training_set = _make_training_set
 
 
-def _larger_patchnet_init(self, in_dim, hidden=(192, 192, 128), seed=0):
-    """Construct the larger MLP directly; do not call a cached constructor."""
+def _larger_patchnet_init(self, in_dim, hidden=(384, 384, 256, 192), seed=0):
+    """Initialize a wider/deeper CPU MLP with 240 gene outputs."""
     rng = np.random.default_rng(seed)
-    sizes = (in_dim,) + tuple(hidden) + (engine.N_GENES,) 
+    sizes = (in_dim,) + tuple(hidden) + (engine.N_GENES,)
     self.w = []
     self.b = []
     for a, c in zip(sizes[:-1], sizes[1:]):
@@ -197,7 +208,7 @@ def _larger_patchnet_init(self, in_dim, hidden=(192, 192, 128), seed=0):
 
 
 engine.PatchNet.__init__ = _larger_patchnet_init
-advanced_genopatch.EnsembleGeneticOptimizer.synthetic_examples = 256
+advanced_genopatch.EnsembleGeneticOptimizer.synthetic_examples = 320
 advanced_genopatch.EnsembleGeneticOptimizer.neural_epochs = 20
 
 
