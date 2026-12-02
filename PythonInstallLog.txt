@@ -1,0 +1,19 @@
+ 
+=== Python 3.12.10 installer (genopatch-engine) ===
+This folder:  C:\Users\abbyl\genopatch-engine\
+Destination:  C:\Users\abbyl\Desktop\Python
+Download:     https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe
+Log file:     C:\Users\abbyl\genopatch-engine\PythonInstallLog.txt
+ECHO is off.
+Python is already at C:\Users\abbyl\Desktop\Python\python.exe
+ECHO is off.
+Installed OK.
+Python 3.12.10
+pip 26.2.2 from C:\Users\abbyl\Desktop\Python\Lib\site-packages\pip (python 3.12)
+ECHO is off.
+Installing genopatch packages from C:\Users\abbyl\genopatch-engine\requirements.txt
+ECHO is off.
+Done. You can run:
+  C:\Users\abbyl\Desktop\Python\python.exe
+Example:
+  C:\Users\abbyl\Desktop\Python\python.exe C:\Users\abbyl\genopatch-engine\genopatch.py --self-test
