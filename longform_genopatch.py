@@ -24,17 +24,9 @@ TRAINING_DIR = Path(__file__).resolve().parent / "training_audio"
 
 
 def _safe_adsr(n: int, sr: int, attack: float, decay: float, sustain: float, release: float) -> np.ndarray:
-    """Build an ADSR whose stages always fit the requested render length.
-
-    Random genes can request attack + decay + release times longer than a short
-    training render. The original implementation generated each full stage
-    before slicing it to the output, which caused NumPy broadcast errors.
-    Compress the stages proportionally when their total exceeds the buffer.
-    """
     n = max(int(n), 0)
     if n == 0:
         return np.zeros(0, dtype=np.float64)
-
     raw = np.maximum(np.asarray([attack, decay, release], dtype=np.float64) * sr, 1.0)
     if raw.sum() > n:
         exact = raw * (n / raw.sum())
@@ -45,7 +37,6 @@ def _safe_adsr(n: int, sr: int, attack: float, decay: float, sustain: float, rel
             lengths[order[:remainder]] += 1
     else:
         lengths = np.maximum(raw.astype(int), 1)
-
     a = min(int(lengths[0]), n)
     d = min(int(lengths[1]), n - a)
     r = min(int(lengths[2]), n - a - d)
@@ -53,20 +44,19 @@ def _safe_adsr(n: int, sr: int, attack: float, decay: float, sustain: float, rel
     env = np.empty(n, dtype=np.float64)
     idx = 0
     if a:
-        env[idx : idx + a] = np.linspace(0.0, 1.0, a, endpoint=False)
+        env[idx:idx+a] = np.linspace(0.0, 1.0, a, endpoint=False)
         idx += a
     if d:
-        env[idx : idx + d] = np.linspace(1.0, sustain, d, endpoint=False)
+        env[idx:idx+d] = np.linspace(1.0, sustain, d, endpoint=False)
         idx += d
     if hold:
-        env[idx : idx + hold] = sustain
+        env[idx:idx+hold] = sustain
         idx += hold
     if r:
-        env[idx : idx + r] = np.linspace(sustain, 0.0, r, endpoint=True)
+        env[idx:idx+r] = np.linspace(sustain, 0.0, r, endpoint=True)
     return env
 
 
-# SynthEngine.render resolves this helper from genopatch's module globals.
 engine._adsr = _safe_adsr
 
 _base_render = engine.SynthEngine.render
@@ -93,11 +83,9 @@ def _layered_render(self, genes, sr=engine.SR_RENDER, duration=engine.DURATION_S
     genome = np.asarray(genes, dtype=np.float64).reshape(engine.N_GENES)
     layers = []
     for layer in range(VOICE_COUNT):
-        # The original renderer reads the first 48 values. Embed each layer in
-        # that slot while keeping the expanded 144-gene shape it now expects.
-        voice_genes = np.zeros(engine.N_GENES, dtype=np.float64)
+        voice_genes = np.zeros(VOICE_GENES, dtype=np.float64)
         start = layer * VOICE_GENES
-        voice_genes[:VOICE_GENES] = genome[start : start + VOICE_GENES]
+        voice_genes[:] = genome[start:start + VOICE_GENES]
         layers.append(_base_render(self, voice_genes, sr=sr, duration=duration, stereo=stereo, quality=quality))
     return (np.sum(layers, axis=0) / np.sqrt(VOICE_COUNT)).astype(np.float64)
 
@@ -116,11 +104,9 @@ def _long_extract(self, audio, sr=None):
     window = max(int(engine.FIT_DURATION_S * source_sr), 1)
     if x.size <= window:
         return _base_extract(self, x, sr=source_sr)
-    # Compare many evenly distributed short sections so a long clip's overall
-    # timbre/envelope influences the score without allocating a minute STFT.
     count = min(24, max(2, int(np.ceil(x.size / window))))
     starts = np.linspace(0, max(0, x.size - window), count, dtype=int)
-    vectors = [_base_extract(self, x[start : start + window], sr=source_sr) for start in starts]
+    vectors = [_base_extract(self, x[start:start + window], sr=source_sr) for start in starts]
     return np.mean(vectors, axis=0)
 
 
@@ -196,9 +182,18 @@ def _make_training_set(synth, feats, n, seed, on_progress=None):
 engine.make_training_set = _make_training_set
 
 
-def _larger_patchnet_init(self, in_dim, hidden=(64, 64), seed=0):
-    # Three hidden layers with more capacity than the original 64x64 MLP.
-    return _base_patchnet_init(self, in_dim, hidden=(192, 192, 128), seed=seed)
+def _larger_patchnet_init(self, in_dim, hidden=(192, 192, 128), seed=0):
+    """Construct the larger MLP directly; do not call a cached constructor."""
+    rng = np.random.default_rng(seed)
+    sizes = (in_dim,) + tuple(hidden) + (engine.N_GENES,) 
+    self.w = []
+    self.b = []
+    for a, c in zip(sizes[:-1], sizes[1:]):
+        self.w.append(rng.normal(0.0, np.sqrt(2.0 / a), size=(a, c)))
+        self.b.append(np.zeros(c, dtype=np.float64))
+    self._m = [np.zeros_like(p) for p in self.w + self.b]
+    self._v = [np.zeros_like(p) for p in self.w + self.b]
+    self._t = 0
 
 
 engine.PatchNet.__init__ = _larger_patchnet_init
