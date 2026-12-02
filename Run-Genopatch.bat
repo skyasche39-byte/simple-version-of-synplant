@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 
-rem Double-click this to run a demo. The window stays open.
+rem Double-click this to run the enhanced neural-ensemble demo. The window stays open.
 if /I not "%~1"=="KEEPOPEN" (
     cmd /k "%~f0" KEEPOPEN
     exit /b
@@ -16,11 +16,11 @@ if not exist "%PY%" set "PY=python"
 
 echo Using: %PY%
 echo Installing packages if needed, then opening the pygame GUI.
-echo First Evolve may train a tiny net; later runs reuse out\patchnet.npz
+echo Enhanced mode trains a neural ensemble and searches from multiple gene predictions.
 echo.
 
 "%PY%" -m pip install -q -r "%~dp0requirements.txt"
-"%PY%" "%~dp0genopatch.py"
+"%PY%" "%~dp0advanced_genopatch.py"
 echo.
 echo Exit code: %ERRORLEVEL%
 echo.
