@@ -22,11 +22,56 @@ VOICE_COUNT = 3
 VOICE_GENES = 48
 TRAINING_DIR = Path(__file__).resolve().parent / "training_audio"
 
+
+def _safe_adsr(n: int, sr: int, attack: float, decay: float, sustain: float, release: float) -> np.ndarray:
+    """Build an ADSR whose stages always fit the requested render length.
+
+    Random genes can request attack + decay + release times longer than a short
+    training render. The original implementation generated each full stage
+    before slicing it to the output, which caused NumPy broadcast errors.
+    Compress the stages proportionally when their total exceeds the buffer.
+    """
+    n = max(int(n), 0)
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+
+    raw = np.maximum(np.asarray([attack, decay, release], dtype=np.float64) * sr, 1.0)
+    if raw.sum() > n:
+        exact = raw * (n / raw.sum())
+        lengths = np.floor(exact).astype(int)
+        remainder = n - int(lengths.sum())
+        if remainder:
+            order = np.argsort(-(exact - lengths))
+            lengths[order[:remainder]] += 1
+    else:
+        lengths = np.maximum(raw.astype(int), 1)
+
+    a = min(int(lengths[0]), n)
+    d = min(int(lengths[1]), n - a)
+    r = min(int(lengths[2]), n - a - d)
+    hold = max(n - a - d - r, 0)
+    env = np.empty(n, dtype=np.float64)
+    idx = 0
+    if a:
+        env[idx : idx + a] = np.linspace(0.0, 1.0, a, endpoint=False)
+        idx += a
+    if d:
+        env[idx : idx + d] = np.linspace(1.0, sustain, d, endpoint=False)
+        idx += d
+    if hold:
+        env[idx : idx + hold] = sustain
+        idx += hold
+    if r:
+        env[idx : idx + r] = np.linspace(sustain, 0.0, r, endpoint=True)
+    return env
+
+
+# SynthEngine.render resolves this helper from genopatch's module globals.
+engine._adsr = _safe_adsr
+
 _base_render = engine.SynthEngine.render
 _base_extract = engine.FeatureExtractor.extract
 _base_make_training_set = engine.make_training_set
-_base_load_audio = engine.load_audio
-_base_patchnet_init = engine.PatchNet.__init__
 _base_run_pipeline = engine.run_pipeline
 _original_layout = list(engine.GENE_LAYOUT)
 
