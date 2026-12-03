@@ -1,8 +1,7 @@
 """Ensemble-neural, multi-start evolutionary mode for Genopatch.
 
 Run this file instead of genopatch.py to train several independent inverse
-models and let the existing island genetic optimizer refine the most promising
-predictions. The original implementation remains available and unchanged.
+models and let the existing island genetic optimizer refine their predictions.
 """
 
 from __future__ import annotations
@@ -13,9 +12,14 @@ import numpy as np
 
 import genopatch as engine
 
+# Preserve the original optimizer before replacing the module-level name below.
+# If we looked up engine.GeneticOptimizer inside evolve(), it would resolve to
+# this ensemble class and recursively start training forever.
+_BASE_GENETIC_OPTIMIZER = engine.GeneticOptimizer
 
-class EnsembleGeneticOptimizer(engine.GeneticOptimizer):
-    """Use a small neural ensemble to propose several genetic-search starts."""
+
+class EnsembleGeneticOptimizer(_BASE_GENETIC_OPTIMIZER):
+    """Use an ensemble of neural proposals, refined by the base GA optimizer."""
 
     ensemble_size = 3
     synthetic_examples = 160
@@ -26,7 +30,6 @@ class EnsembleGeneticOptimizer(engine.GeneticOptimizer):
         started = engine.time.time()
         rng = np.random.default_rng(cfg.seed + 101)
 
-        # All models see audio/features produced by this exact synthesizer.
         x, y = engine.make_training_set(
             self.synth,
             self.feats,
@@ -41,8 +44,6 @@ class EnsembleGeneticOptimizer(engine.GeneticOptimizer):
                 hidden=(96, 64),
                 seed=cfg.seed + 200 + model_index,
             )
-            # Bootstrap resampling gives the independently initialized models
-            # slightly different views of the synthetic training set.
             sample = rng.integers(0, len(x), size=len(x))
             model.train(
                 x[sample],
@@ -54,8 +55,6 @@ class EnsembleGeneticOptimizer(engine.GeneticOptimizer):
             )
             proposals.append(model.forward(target_features[None, :])[0])
 
-        # Keep distinct, high-quality starts so ambiguous sounds can explore
-        # different synth explanations instead of averaging them into one.
         ranked = sorted(
             ((self._fitness(g, target_features), g) for g in proposals),
             key=lambda item: item[0],
@@ -74,13 +73,13 @@ class EnsembleGeneticOptimizer(engine.GeneticOptimizer):
         for index, start in enumerate(starts):
             budget = max(base + (1 if index < remainder else 0), 1)
             local_cfg = replace(cfg, generations=budget)
-            optimizer = engine.GeneticOptimizer(self.synth, self.feats, local_cfg)
-            # Share evaluations across starts: identical genomes are only
-            # rendered and scored once.
+            # Always instantiate the original finite island GA, never this
+            # ensemble wrapper, to avoid recursive evolve()/dataset generation.
+            optimizer = _BASE_GENETIC_OPTIMIZER(self.synth, self.feats, local_cfg)
             optimizer._cache = self._cache
 
             def report(**event):
-                if on_progress and event.get("stage") == "ga":
+                if event.get("stage") == "ga":
                     event["generation"] = generation_offset + int(event.get("generation", 0))
                     event["generations"] = total_generations
                 if on_progress:
@@ -103,7 +102,7 @@ class EnsembleGeneticOptimizer(engine.GeneticOptimizer):
         }
 
 
-# run_pipeline resolves this global when it creates the optimizer.
+# run_pipeline resolves this global when constructing its optimizer.
 engine.GeneticOptimizer = EnsembleGeneticOptimizer
 
 if __name__ == "__main__":
